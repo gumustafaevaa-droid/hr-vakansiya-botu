@@ -1,0 +1,67 @@
+name: HR vakansiya botu
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+    inputs:
+      rejim:
+        description: "bot = normal işləmə, yoxla = yalnız mənbələri yoxla"
+        type: choice
+        options: [bot, yoxla]
+        default: bot
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: hr-vakansiya-botu
+
+jobs:
+  bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q requests beautifulsoup4
+
+      - name: Bazanı götür
+        id: baza
+        run: |
+          mkdir -p data
+          kod=0; git ls-remote --exit-code --heads origin baza >/dev/null || kod=$?
+          if [ "$kod" = 0 ]; then
+            git fetch -q --depth 1 origin baza
+            git show FETCH_HEAD:vakansiya.db > data/vakansiya.db
+          elif [ "$kod" != 2 ]; then
+            exit 1
+          fi
+
+      - name: İşlət
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+          REJIM: ${{ inputs.rejim }}
+        run: |
+          if [ "$REJIM" = "yoxla" ]; then python bot.py yoxla; else python bot.py; fi
+
+      - name: Bazanı saxla
+        if: always() && steps.baza.outcome == 'success' && inputs.rejim != 'yoxla'
+        run: |
+          [ -s data/vakansiya.db ] || exit 0
+          mkdir /tmp/baza && cp data/vakansiya.db /tmp/baza/ && cd /tmp/baza
+          git init -q -b baza
+          git config user.name "hr-vakansiya-botu"
+          git config user.email "bot@users.noreply.github.com"
+          git add vakansiya.db && git commit -q -m "baza"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" baza
+
+      - name: Cədvəli aktiv saxla
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/bot.yml/enable" || true
